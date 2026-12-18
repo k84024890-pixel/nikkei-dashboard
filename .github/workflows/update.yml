@@ -1,0 +1,27 @@
+name: 日経ダッシュボード更新
+on:
+  schedule:
+    - cron: "47 22 * * 0-4"   # 平日 7:47 JST
+    - cron: "47 2 * * 1-5"    # 平日 11:47 JST
+  workflow_dispatch:           # 手動実行
+  push:
+    branches: [main]
+permissions:
+  pages: write
+  id-token: write
+concurrency: { group: pages, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: "${{ steps.d.outputs.page_url }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: mkdir -p site && python notebooks/build.py site/index.html
+      - uses: actions/configure-pages@v5
+        with: { enablement: true }
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: d
+        uses: actions/deploy-pages@v4
