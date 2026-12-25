@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """日経RSSを取得し、関心分野で選別して ダッシュボードHTML を書き出す。
 使い方: python3 build.py 出力先.html"""
-import sys, re, json, html, unicodedata, urllib.request
+import sys, os, re, json, html, unicodedata, urllib.request
 from datetime import datetime, timezone, timedelta
 
 FEED = "https://assets.wor.jp/rss/rdf/nikkei/"
@@ -76,9 +76,23 @@ def main(dest):
     rest = sorted([a for a in items if not a["w"]], key=lambda a: a["at"], reverse=True)[:15]
     data = [{"t": a["title"], "u": a["url"], "at": a["at"].astimezone(JST).strftime("%Y-%m-%dT%H:%M"),
              "g": a["tags"], "s": round(score(a), 2)} for a in mine + rest]
+    # 過去のピックアップ: data/history.json に貯め、90日分を残す
+    hp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "history.json")
+    try:
+        hist = json.load(open(hp, encoding="utf-8"))
+    except (OSError, ValueError):
+        hist = []
+    known = {h["u"] for h in hist}
+    hist += [{k: d[k] for k in ("t", "u", "at", "g")} for d in data if d["g"] and d["u"] not in known]
+    cut = (now - timedelta(days=90)).astimezone(JST).strftime("%Y-%m-%dT%H:%M")
+    hist = sorted([h for h in hist if h["at"] >= cut], key=lambda h: h["at"], reverse=True)
+    os.makedirs(os.path.dirname(hp), exist_ok=True)
+    json.dump(hist, open(hp, "w", encoding="utf-8"), ensure_ascii=False, indent=0)
+    now_urls = {d["u"] for d in data}
+    past = [h for h in hist if h["u"] not in now_urls]
     stamp = now.astimezone(JST).strftime("%Y年%-m月%-d日 %H:%M")
     page = TEMPLATE.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")) \
-        .replace("__ORDER__", json.dumps(ORDER, ensure_ascii=False)).replace("__STAMP__", stamp) \
+        .replace("__PAST__", json.dumps(past, ensure_ascii=False).replace("</", "<\\/")).replace("__ORDER__", json.dumps(ORDER, ensure_ascii=False)).replace("__STAMP__", stamp) \
         .replace("__N__", str(len(mine))).replace("__ALL__", str(len(items)))
     open(dest, "w", encoding="utf-8").write(page)
     print(f"{len(mine)} picked / {len(items)} total -> {dest}")
@@ -118,6 +132,12 @@ ol{list-style:none;margin:0;padding:0}
 .list li a{display:block;font-weight:600;margin-top:4px}
 .lead li{padding:12px 0;border-top:1px solid var(--line)}.lead li:first-child{border-top:0;padding-top:0}
 .other{margin-top:36px}
+.past{margin-top:48px;border-top:3px solid var(--ink);padding-top:14px}
+.past h2{font:600 26px/1.2 "Noto Serif JP",serif;color:var(--ink);margin:0 0 6px}
+.past input{font:inherit;font-size:16px;width:100%;max-width:420px;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);margin:8px 0 4px}
+.past input:focus-visible{outline:2px solid var(--acc)}
+.past h3{font-size:16px;margin:24px 0 0;padding-bottom:6px;color:var(--acc)}
+.past .list{margin-top:0}
 .other summary{cursor:pointer;color:var(--soft);font-size:15px;min-height:44px;display:flex;align-items:center}
 </style></head><body><main>
 <header><h1>関心ニュース <span id="n">__N__</span>件</h1>
@@ -128,10 +148,12 @@ ol{list-style:none;margin:0;padding:0}
 </div>
 <ol class="list" id="list"></ol>
 <details class="other"><summary>関心分野に当たらなかった新着</summary><ol class="list" id="rest"></ol></details>
+<section class="past"><h2>過去のピックアップ</h2><div class="meta" id="pmeta"></div>
+<input id="q" type="search" placeholder="見出しを検索（例: 自治体 AI）" aria-label="過去の見出しを検索"><div id="past"></div></section>
 </main>
 <script>
 {
-const D=__DATA__,ORDER=__ORDER__;
+const D=__DATA__,P=__PAST__,ORDER=__ORDER__;
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const today=new Date().toLocaleDateString("sv-SE",{timeZone:"Asia/Tokyo"});
 const when=a=>{const[d,t]=a.split("T");return d===today?t:+d.slice(5,7)+"/"+ +d.slice(8,10)+" "+t};
@@ -145,7 +167,17 @@ const draw=()=>{
   document.getElementById("bars").innerHTML=count.map(([g,n])=>`<button data-g="${esc(g)}" aria-pressed="${pick===g}"><span>${esc(g)}</span><span><span class="bar" style="display:block;width:${n/max*100}%"></span></span><b>${n}</b></button>`).join("");
   document.getElementById("lead").innerHTML=sel.slice(0,3).map(li).join("")||"<li>該当する記事はありません</li>";
   document.getElementById("list").innerHTML=byTime.filter(a=>!sel.slice(0,3).includes(a)).map(li).join("");
+  drawPast();
 };
+const wk="日月火水木金土";
+const drawPast=()=>{
+  const q=document.getElementById("q").value.trim().split(/\s+/).filter(Boolean);
+  const sel=P.filter(a=>(!pick||a.g.includes(pick))&&q.every(w=>a.t.includes(w)));
+  const days=[...new Set(sel.map(a=>a.at.slice(0,10)))];
+  document.getElementById("pmeta").textContent=(pick?pick+"の記事 · ":"")+sel.length+"件（最大90日分）";
+  document.getElementById("past").innerHTML=days.map(d=>{const dt=new Date(d+"T00:00");return`<h3>${+d.slice(5,7)}月${+d.slice(8,10)}日（${wk[dt.getDay()]}）</h3><ol class="list">${sel.filter(a=>a.at.startsWith(d)).map(li).join("")}</ol>`}).join("")||"<p class=meta>まだ過去の記事はありません。更新のたびに貯まっていきます。</p>";
+};
+document.getElementById("q").addEventListener("input",drawPast);
 document.getElementById("rest").innerHTML=rest.map(li).join("");
 document.getElementById("bars").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;pick=pick===b.dataset.g?null:b.dataset.g;draw()});
 addEventListener("claude:export",e=>e.detail.setRows("#list",D.map(a=>({分野:a.g.join("・")||"その他",日時:a.at,見出し:a.t,URL:a.u}))));
